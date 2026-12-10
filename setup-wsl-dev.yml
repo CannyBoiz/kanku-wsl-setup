@@ -1,0 +1,182 @@
+# System tools for the WSL dev setup. setup-wsl-dev.sh runs this as its 'playbook' step.
+#
+# Run it on its own (one tag per tool: ripgrep dotnet age sops hcloud aws terraform):
+#   ansible-playbook -i localhost, -K setup-wsl-dev.yml
+#   ansible-playbook -i localhost, -K setup-wsl-dev.yml --tags sops,aws
+#
+# Stops at the first failed task. Fix the cause and rerun: finished tasks report 'ok'.
+
+- name: WSL system tools
+  hosts: localhost
+  connection: local
+  vars:
+    # Run modules on uv's Python (the one Ansible runs on), not Ubuntu's /usr/bin/python3.
+    # Only the apt module switches to /usr/bin/python3: python3-apt is an Ubuntu package, not on PyPI.
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    dotnet_sdk: "{{ lookup('env', 'DOTNET_SDK') or 'dotnet-sdk-10.0' }}"   # apt package; current .NET LTS
+    deb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+    bashrc: "{{ ansible_facts['env']['HOME'] }}/.bashrc"
+
+  tasks:
+    # The apt package ships its own bash completion, so no .bashrc lines needed.
+    - name: Install ripgrep
+      tags: ripgrep
+      become: true
+      ansible.builtin.apt:
+        name: ripgrep
+
+    # Ubuntu's own .NET packages: maintained by Canonical, security updates via apt.
+    # The package also puts ~/.dotnet/tools on PATH (/etc/profile.d/dotnet.sh)
+    # and installs bash completion, so no .bashrc lines needed.
+    - name: Install the .NET SDK
+      tags: dotnet
+      become: true
+      ansible.builtin.apt:
+        name: "{{ dotnet_sdk }}"
+
+    - name: Install age (also provides age-keygen)
+      tags: age
+      become: true
+      ansible.builtin.apt:
+        name: age
+
+    # SOPS's documented install (release notes: download the binary into your PATH),
+    # checked against the release's checksums.txt.
+    # Source: github.com/getsops/sops/releases (Installation, Verify binary integrity)
+    - name: SOPS
+      tags: sops
+      block:
+        - name: Look up the latest SOPS release
+          ansible.builtin.uri:
+            url: https://github.com/getsops/sops/releases/latest   # redirects to .../tag/<version>
+            method: HEAD
+          check_mode: false
+          register: sops_latest
+
+        - name: Install SOPS into /usr/local/bin
+          become: true
+          vars:
+            ver: "{{ sops_latest.url | regex_replace('.*/tag/', '') }}"
+            release: "https://github.com/getsops/sops/releases/download/{{ ver }}"
+          ansible.builtin.get_url:
+            url: "{{ release }}/sops-{{ ver }}.linux.{{ deb_arch }}"
+            dest: /usr/local/bin/sops
+            mode: "0755"
+            checksum: "sha256:{{ release }}/sops-{{ ver }}.checksums.txt"
+
+    # Hetzner's documented manual install: the hcloud binary from the release tarball.
+    # Source: github.com/hetznercloud/cli docs/tutorials/setup-hcloud-cli.md (1.1, 64-bit Linux)
+    - name: hcloud (Hetzner documents x86_64 only)
+      tags: hcloud
+      when: ansible_facts['architecture'] == 'x86_64'
+      block:
+        - name: Install hcloud into /usr/local/bin
+          become: true
+          ansible.builtin.unarchive:
+            src: https://github.com/hetznercloud/cli/releases/latest/download/hcloud-linux-amd64.tar.gz
+            remote_src: true
+            dest: /usr/local/bin
+            include: [hcloud]
+            owner: root   # the tarball's files belong to uid 1001
+            group: root
+
+        # Hetzner's docs (2.1 Bash): add this line to .bashrc.
+        # The '# >>> name >>>' markers match the blocks earlier versions of setup-wsl-dev.sh wrote.
+        - name: hcloud tab completion in ~/.bashrc
+          ansible.builtin.blockinfile:
+            path: "{{ bashrc }}"
+            marker: "# {mark} hcloud-completion {mark}"
+            marker_begin: ">>>"
+            marker_end: "<<<"
+            block: source <(hcloud completion bash)
+
+    # AWS's documented install for AWS CLI v2.
+    # Source: docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html (Linux)
+    - name: AWS CLI v2
+      tags: aws
+      become: true
+      block:
+        - name: Make a temp folder for AWS's installer
+          ansible.builtin.tempfile:
+            state: directory
+          register: aws_tmp
+
+        - name: Download and unpack AWS's installer
+          ansible.builtin.unarchive:
+            src: "https://awscli.amazonaws.com/awscli-exe-linux-{{ ansible_facts['architecture'] }}.zip"
+            remote_src: true
+            dest: "{{ aws_tmp.path }}"
+
+        # AWS's documented update command. It also does a first install, and skips when up to date.
+        - name: Install or update the AWS CLI
+          ansible.builtin.command: "{{ aws_tmp.path }}/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli --update"
+          register: aws_install
+          changed_when: "'Skipping install' not in aws_install.stdout"
+      always:
+        - name: Remove the temp folder
+          ansible.builtin.file:
+            path: "{{ aws_tmp.path }}"
+            state: absent
+          when: aws_tmp.path is defined
+
+    # AWS's docs (Command completion, Bash): add this line to .bashrc.
+    - name: AWS CLI tab completion in ~/.bashrc
+      tags: aws
+      ansible.builtin.blockinfile:
+        path: "{{ bashrc }}"
+        marker: "# {mark} aws-completion {mark}"
+        marker_begin: ">>>"
+        marker_end: "<<<"
+        block: complete -C '/usr/local/bin/aws_completer' aws
+
+    # HashiCorp's apt repo, as on developer.hashicorp.com/terraform/install (Linux, Ubuntu/Debian).
+    - name: Terraform
+      tags: terraform
+      vars:
+        keyring: /usr/share/keyrings/hashicorp-archive-keyring.asc
+        release: "{{ ansible_facts['distribution_release'] }}"
+        fallback: "{{ 'bookworm' if ansible_facts['distribution'] == 'Debian' else 'noble' }}"
+        codename: "{{ release if hashicorp_dist.status == 200 else fallback }}"
+      block:
+        - name: Check that HashiCorp's repo has this release's codename
+          ansible.builtin.uri:
+            url: "https://apt.releases.hashicorp.com/dists/{{ release }}/Release"
+            method: HEAD
+          check_mode: false
+          failed_when: false
+          register: hashicorp_dist
+
+        - name: Use an older codename's repo instead
+          ansible.builtin.debug:
+            msg: "HashiCorp repo has no '{{ release }}' yet, using '{{ fallback }}' (Terraform is a static binary, works fine)"
+          when: hashicorp_dist.status != 200
+
+        # Stored as the armored .asc HashiCorp serves (apt reads it directly), so no gpg --dearmor step.
+        - name: Add HashiCorp's signing key
+          become: true
+          ansible.builtin.get_url:
+            url: https://apt.releases.hashicorp.com/gpg
+            dest: "{{ keyring }}"
+            mode: "0644"
+
+        - name: Add HashiCorp's apt repo
+          become: true
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/hashicorp.list
+            content: "deb [arch={{ deb_arch }} signed-by={{ keyring }}] https://apt.releases.hashicorp.com {{ codename }} main\n"
+            mode: "0644"
+
+        - name: Install Terraform
+          become: true
+          ansible.builtin.apt:
+            name: terraform
+            update_cache: true
+
+        # The same line 'terraform -install-autocomplete' writes.
+        - name: Terraform tab completion in ~/.bashrc
+          ansible.builtin.blockinfile:
+            path: "{{ bashrc }}"
+            marker: "# {mark} terraform-completion {mark}"
+            marker_begin: ">>>"
+            marker_end: "<<<"
+            block: complete -C /usr/bin/terraform terraform
