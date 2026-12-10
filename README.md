@@ -54,6 +54,62 @@ Run it as your normal user from your Linux home directory (`~`), not from `/mnt/
 - **Create an SSH key inside WSL:** `ssh-keygen -t ed25519`. Don't link to your Windows `.ssh` folder; files on `/mnt/c` show up with loose permissions, and SSH refuses those keys.
 - **Docker:** not included. Install it separately if you want local containers.
 
+## Agent skills
+
+The script doesn't install these. They're plugins for Claude Code and Antigravity (`agy`), installed once per machine at user scope. First install [CannyBoiz/skills](https://github.com/CannyBoiz/skills), my own skills, using the commands in its README. Then add these open-source companion skills. They aren't shipped inside `cannyboiz`: each one installs and updates from its own repo.
+
+- [mattpocock/skills](https://github.com/mattpocock/skills): grilling, specs, tickets, `/implement`, `tdd`, code review. **`cannyboiz-eval-first` needs it.**
+- [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail): the smallest change that fully solves the task.
+- [blader/humanizer](https://github.com/blader/humanizer): rewrites AI-sounding prose.
+- [pbakaus/impeccable](https://github.com/pbakaus/impeccable): designs and critiques frontends.
+- [jakubkrehel/skills](https://github.com/jakubkrehel/skills): reviews and refines interfaces (the `better-*` skills).
+- [emilkowalski/skills](https://github.com/emilkowalski/skills): animation and motion.
+
+Where a companion and a `cannyboiz` skill disagree, `cannyboiz` wins: it sets the conventions, and companions set the workflow.
+
+Every companion installs as a plugin on both tools, so none needs `npx`, even where its README leads with it.
+
+### Claude Code
+
+```bash
+claude plugin marketplace add mattpocock/skills
+claude plugin marketplace add DietrichGebert/ponytail
+claude plugin marketplace add blader/humanizer
+claude plugin marketplace add pbakaus/impeccable
+claude plugin marketplace add jakubkrehel/skills
+claude plugin marketplace add emilkowalski/skills
+
+claude plugin install mattpocock-skills@mattpocock
+claude plugin install ponytail@ponytail
+claude plugin install humanizer@humanizer
+claude plugin install impeccable@impeccable
+claude plugin install interfaces@interfaces
+claude plugin install emil@emilkowalski
+```
+
+To update, run `claude plugin marketplace update`, then `claude plugin update` with each plugin's id from the list above. Restart Claude Code to apply.
+
+### Antigravity (`agy`)
+
+```bash
+agy plugin install https://github.com/mattpocock/skills
+agy plugin install https://github.com/DietrichGebert/ponytail
+agy plugin install https://github.com/blader/humanizer
+agy plugin install https://github.com/pbakaus/impeccable
+agy plugin install https://github.com/jakubkrehel/skills
+agy plugin install https://github.com/emilkowalski/skills
+```
+
+agy converts the Claude Code plugins as it installs them. To update, rerun the same commands. Both Matt's and Emil's plugins have a skill named `prototype`, so in agy, say which plugin's you mean.
+
+### Frontend workflow
+
+Build a UI in three stages, and start each one by naming its skill, since these companions' triggers overlap:
+
+1. **Find the design**: `/impeccable`.
+2. **Refine it**: `better-interface` reviews the result, then the `better-*` skills its report names fix it.
+3. **Bring it to life**: `find-animation-opportunities` proposes the motion, then `animate` builds it.
+
 ## Good to know
 
 - **Ubuntu packages keep the same version.** ripgrep and .NET get security and bug fixes through `apt upgrade`, but stay on the same major/minor version for as long as you're on 26.04. Terraform is different: HashiCorp's repo ships every new release.
